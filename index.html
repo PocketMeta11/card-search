@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Card Prices">
+<title>Card Prices</title>
+<style>
+  :root { color-scheme: light dark;
+    --bg: light-dark(#f4f5f3, #121412); --card: light-dark(#fff, #1d201d);
+    --text: light-dark(#171a17, #eef1ec); --quiet: light-dark(#5c635c, #9aa39a);
+    --line: light-dark(#d9ddd7, #30352f); --accent: light-dark(#17663a, #6fd195);
+    --on-accent: light-dark(#fff, #0c1a11); --bad: light-dark(#a32a1c, #ff9d8e); }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto;
+    padding: env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 22px; margin: 32px 0 4px; }
+  p { margin: 0 0 16px; }
+  .quiet { color: var(--quiet); font-size: 14px; }
+  .error { color: var(--bad); }
+  label { display: block; font-weight: 600; margin: 12px 0 4px; }
+  input { width: 100%; font: inherit; padding: 13px 14px; color: inherit;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  input:focus-visible, button:focus-visible, a:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px; }
+  button { font: inherit; font-weight: 600; cursor: pointer; min-height: 44px;
+    padding: 10px 18px; border: 0; border-radius: 10px; }
+  .main-button { width: 100%; margin: 20px 0 8px; background: var(--accent); color: var(--on-accent); }
+  .link-button { background: none; color: var(--accent); padding: 10px 0; }
+  .searchbar { position: sticky; top: 0; background: var(--bg); padding: 12px 0 8px; z-index: 1; }
+  .searchbar input { font-size: 19px; }
+  #status { min-height: 20px; margin: 6px 2px 0; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li a { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px;
+    padding: 12px 0; border-top: 1px solid var(--line); color: inherit; text-decoration: none; }
+  li img { width: 64px; height: 89px; object-fit: contain; border-radius: 4px; background: var(--card); }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .price { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
+    gap: 0 12px; margin-top: 4px; }
+  footer a { color: var(--accent); }
+  .price strong { text-align: right; font-size: 21px; font-variant-numeric: tabular-nums; }
+  .price .low { grid-column: 2; text-align: right; font-size: 13px; }
+  footer { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <form id="login" hidden>
+    <h1>Card Prices</h1>
+    <p class="quiet">Private price lookup. Sign in to search.</p>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" minlength="10" required>
+    <button class="main-button" type="submit">Sign in</button>
+    <button class="link-button" type="button" id="mode">First time? Create your account</button>
+    <p id="login-message" role="status"></p>
+  </form>
+
+  <section id="search" hidden>
+    <div class="searchbar">
+      <input id="q" type="search" aria-label="Search cards" placeholder="Name or number: lugia 139"
+        autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+      <p id="status" class="quiet" role="status"></p>
+    </div>
+    <ul id="results"></ul>
+    <footer class="quiet">
+      <p>Market is TCGplayer's recent selling price, updated once a day. Prices aren't split by condition. Tap a card to open it on TCGplayer.</p>
+      <p>This product uses TCGplayer data but is not endorsed or certified by TCGplayer. Prices via <a href="https://tcgcsv.com" rel="noopener">TCGCSV</a>.</p>
+      <button class="link-button" type="button" id="signout">Sign out</button>
+    </footer>
+  </section>
+</main>
+
+<script>
+const SUPABASE_URL = 'https://btwqzxrmikjxjjhyhmpv.supabase.co';
+const PUBLIC_KEY = 'sb_publishable_cWrVJzDfkw5V0yK89MDM2Q_-akxel04'; // safe to show: it unlocks nothing without a sign-in
+const $ = id => document.getElementById(id);
+const money = n => n == null ? '–' : n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+// ---- Signing in ----
+let session = null;
+try { session = JSON.parse(localStorage.getItem('session')); } catch {}
+
+function keep(data) {
+  session = data && { access: data.access_token, refresh: data.refresh_token,
+                      expires: Date.now() + data.expires_in * 1000 };
+  if (session) localStorage.setItem('session', JSON.stringify(session));
+  else localStorage.removeItem('session');
+}
+
+async function auth(path, body) {
+  const response = await fetch(`${SUPABASE_URL}/auth/v1/${path}`, {
+    method: 'POST', headers: { apikey: PUBLIC_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body) });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.msg || data.error_description || 'Something went wrong. Try again.');
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+let refreshing = null; // one refresh at a time, shared by every search
+async function accessToken() {
+  if (session.expires - Date.now() > 60000) return session.access;
+  refreshing ??= auth('token?grant_type=refresh_token', { refresh_token: session.refresh })
+    .then(keep).finally(() => { refreshing = null; });
+  await refreshing;
+  return session.access;
+}
+
+let creating = false;
+$('mode').onclick = () => {
+  creating = !creating;
+  $('login').querySelector('[type=submit]').textContent = creating ? 'Create account' : 'Sign in';
+  $('mode').textContent = creating ? 'Already have an account? Sign in' : 'First time? Create your account';
+  $('password').autocomplete = creating ? 'new-password' : 'current-password';
+  say('');
+};
+
+function say(text, bad = false) {
+  $('login-message').textContent = text;
+  $('login-message').className = bad ? 'error' : '';
+}
+
+$('login').onsubmit = async event => {
+  event.preventDefault();
+  const button = event.submitter ?? $('login').querySelector('[type=submit]');
+  button.disabled = true;
+  say('One moment…');
+  const details = { email: $('email').value.trim(), password: $('password').value };
+  try {
+    const data = await auth(creating ? 'signup' : 'token?grant_type=password', details);
+    if (data.access_token) { keep(data); $('password').value = ''; show(); }
+    else { $('mode').click(); say('Check your email and tap the link to confirm. Then come back here and sign in.'); }
+  } catch (error) { say(error.message, true); }
+  button.disabled = false;
+};
+
+function signOut(message = '') {
+  keep(null); $('q').value = ''; $('results').replaceChildren(); $('status').textContent = '';
+  show(); say(message);
+}
+$('signout').onclick = () => signOut();
+
+function show() {
+  $('login').hidden = !!session;
+  $('search').hidden = !session;
+  if (session) $('q').focus();
+}
+
+// ---- Searching ----
+let timer, latest = 0;
+$('q').oninput = () => { clearTimeout(timer); timer = setTimeout(search, 150); };
+$('q').onkeydown = event => { if (event.key === 'Enter') { clearTimeout(timer); search(); $('q').blur(); } };
+
+async function search() {
+  const q = $('q').value.trim(), mine = ++latest; // ignore answers to older searches
+  if (q.length < 2) { $('results').replaceChildren(); $('status').textContent = ''; return; }
+  try {
+    const token = await accessToken();
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/search_cards`, {
+      method: 'POST', body: JSON.stringify({ q }),
+      headers: { apikey: PUBLIC_KEY, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
+    const data = await response.json();
+    if (mine !== latest) return;
+    if (response.status === 401) return signOut('Please sign in again.');
+    if (!response.ok) throw new Error(data.message || 'Search failed. Try again.');
+    $('results').replaceChildren(...data.map(row));
+    window.scrollTo(0, 0);
+    $('status').textContent = !data.length ? 'No cards found. Try fewer words.'
+      : `${data.length === 40 ? 'Top 40' : data.length} result${data.length === 1 ? '' : 's'} · prices from ${
+          new Date(data[0].price_date + 'T12:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+  } catch (error) {
+    if (mine !== latest) return;
+    if (error.status >= 400 && error.status < 500) return signOut('Please sign in again.');
+    $('results').replaceChildren();
+    $('status').textContent = error instanceof TypeError ? 'No connection. Check your signal and try again.' : error.message;
+  }
+}
+
+function make(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text != null) element.textContent = text;
+  return element;
+}
+
+function row(card) {
+  const item = make('li'), link = make('a'), info = make('div'), image = make('img');
+  if (card.product_url?.startsWith('https://www.tcgplayer.com/')) {
+    link.href = card.product_url; link.target = '_blank'; link.rel = 'noopener';
+  }
+  image.alt = ''; image.loading = 'lazy'; image.src = card.image_url;
+  image.onerror = () => { image.style.visibility = 'hidden'; };
+  info.append(make('div', 'name', card.name),
+    make('div', 'quiet', [card.set_name, card.number, card.rarity].filter(Boolean).join(' · ')));
+  for (const p of card.prices) {
+    const line = make('div', 'price');
+    line.append(make('span', '', p.printing), make('strong', '', money(p.market)),
+      make('span', 'low quiet', `lowest listing ${money(p.low)}`));
+    info.append(line);
+  }
+  link.append(image, info); item.append(link);
+  return item;
+}
+
+show();
+</script>
+</body>
+</html>
